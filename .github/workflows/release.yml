@@ -734,8 +734,8 @@ jobs:
       #   /var/www/mayorana-downloads/ais-analytics/{<tag>,latest}/
       #
       # `latest/` is synced with --delete so it always matches exactly this
-      # release: when a platform fails to build, its download 404s instead of
-      # quietly serving the previous version under this version's checksum.
+      # release, and only when every platform built: when one did not,
+      # `latest/` stays on the previous complete release (see below).
       #
       # No mkdir over ssh: the deploy key is confined with rrsync and gets no
       # shell. rsync creates the final path component, and <root>/ais-analytics
@@ -745,6 +745,7 @@ jobs:
       # checkout still gets a green pipeline and downloadable Actions artifacts.
       - name: Publish artifacts to mayorana.ch
         env:
+          NEEDS: ${{ toJSON(needs) }}
           SSH_KEY:   ${{ secrets.DIST_SSH_KEY }}
           SSH_HOST:  ${{ secrets.DIST_SSH_HOST }}
           SSH_USER:  ${{ secrets.DIST_SSH_USER }}
@@ -792,6 +793,21 @@ jobs:
           # Versioned copy first: if the latest/ sync then fails, the release
           # is still fetchable at its immutable URL.
           rsync -av --chmod=F644 -e "$SSH" release/ "$SSH_USER@$SSH_HOST:$ROOT/$TAG/"
+          # latest/ moves only when every platform built. A build that did not
+          # finish (no macOS runner: GitAgent v0.1.206, PublishKit v0.1.69) used to
+          # be synced anyway, and --delete then took the previous .dmg off latest/:
+          # the public download link went 404. Such a release is now at its
+          # versioned URL only, latest/ stays on the previous complete release (its
+          # own latest.json and checksums, so nothing is served under the wrong
+          # version), and the run fails at its last step. Re-running the failed
+          # jobs finishes the release.
+          INCOMPLETE=$(jq -r 'to_entries[] | select(.key | startswith("build-")) | select(.value.result != "success") | "\(.key)=\(.value.result)"' <<<"$NEEDS" | paste -sd' ' -)
+          if [ -n "$INCOMPLETE" ]; then
+            echo "::error::$TAG is incomplete ($INCOMPLETE) — published at $ROOT/$TAG/ only; latest/ left on the previous complete release."
+            echo "INCOMPLETE_RELEASE=$INCOMPLETE" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
           rsync -av --delete --chmod=F644 -e "$SSH" release/ "$SSH_USER@$SSH_HOST:$ROOT/latest/"
 
           echo "Published $TAG → $SSH_HOST:$ROOT/{$TAG,latest}/"
@@ -812,3 +828,10 @@ jobs:
             --notes-file notes.md \
             release/latest.json \
             release/releases.json
+
+      # Last, so the GitHub Release above is created either way.
+      - name: Fail when a platform is missing
+        if: env.INCOMPLETE_RELEASE != ''
+        run: |
+          echo "::error::Not on latest/: $INCOMPLETE_RELEASE. Re-run the failed jobs to finish this release."
+          exit 1
