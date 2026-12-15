@@ -822,12 +822,19 @@ jobs:
           # `--latest` forces this release to be flagged "Latest" in the GitHub
           # UI and via the `/releases/latest` API, so the stable download URLs
           # keep resolving.
-          gh release create "$TAG" \
-            --latest \
-            --title "ais-analytics $TAG" \
-            --notes-file notes.md \
-            release/latest.json \
-            release/releases.json
+          # A re-run of this job (after a build that never got a runner) finds the
+          # release already made by the first run: refresh its assets instead of
+          # failing on "a release with the same tag name already exists".
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber release/latest.json release/releases.json
+          else
+            gh release create "$TAG" \
+              --latest \
+              --title "ais-analytics $TAG" \
+              --notes-file notes.md \
+              release/latest.json \
+              release/releases.json
+          fi
 
       # Last, so the GitHub Release above is created either way.
       - name: Fail when a platform is missing
